@@ -819,7 +819,7 @@ const emailService = {
 		const useCloudflareEmail = !!c.env.email;
 
 		//如果接收方存在站外邮箱，又没有发信服务
-		if (!useCloudflareEmail && !resendToken && !allInternal) {
+		if (!useCloudflareEmail && !resendToken && !c.env.plunk_key && !allInternal) {
 			throw new BizError(t('noSendProvider'));
 		}
 
@@ -908,8 +908,9 @@ const emailService = {
 		} else if (useCloudflareEmail) {
 			deliveries = this.sendCloudflare(c, context);
 		} else {
-			// 进 Resend 分支前查配额：日/月任一超预算即停发，不调 Resend、不写发送记录。
-			if (!await quotaService.hasResendBudget(c)) {
+			if (c.env.plunk_key) {
+				deliveries = this.sendPlunk(c, context);
+			} else if (!await quotaService.hasResendBudget(c)) {
 				throw new BizError(t('resendQuotaExhausted'));
 			}
 			deliveries = this.sendResend(c, context);
@@ -1322,6 +1323,44 @@ const emailService = {
 	},
 
 	// Resend 分开发送一次最多提交 100 封独立邮件，普通发送仍调用单封接口。
+	async *sendPlunk(c, { separate, sendParams, saveParams }) {
+		const groups = separate ? sendParams.receiveEmail.map(a => [a]) : [sendParams.receiveEmail];
+		const emails = [];
+		for (const group of groups) {
+			let result;
+			try {
+				result = await this.sendByPlunk(c.env.plunk_key, { ...sendParams, receiveEmail: group });
+			} catch (error) {
+				yield { error: { message: error.message } };
+				return;
+			}
+			emails.push(await this.saveSentEmail(c, { ...saveParams, receiveEmail: group, providerId: result.id }));
+		}
+		yield { emails };
+	},
+
+	async sendByPlunk(token, params) {
+		const form = {
+			to: [...params.receiveEmail],
+			from: { name: params.name, email: params.accountEmail },
+			subject: params.subject
+		};
+		if (params.html) form.body = params.html;
+		else if (params.text) form.body = `<pre>${params.text}</pre>`;
+		if (params.sendType === 'reply' && params.messageId) {
+			form.headers = { 'in-reply-to': params.messageId, references: params.messageId };
+		}
+		const response = await fetch('https://next-api.useplunk.com/v1/send', {
+			method: 'POST',
+			headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+			body: JSON.stringify(form)
+		});
+		if (!response.ok) throw new BizError('Plunk send failed: ' + response.status + ' ' + (await response.text()).slice(0, 200));
+		let data = {};
+		try { data = await response.json(); } catch {}
+		return { id: String(data?.data?.emails?.[0]?.email || data.id || data.messageId || '') };
+	},
+
 	async *sendResend(c, { separate, resendToken, sendParams, saveParams }) {
 		if (separate && sendParams.receiveEmail.length > 100) {
 			throw new BizError(t('resendRecipientLimit'));
