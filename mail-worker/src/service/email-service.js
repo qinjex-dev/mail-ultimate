@@ -912,8 +912,9 @@ const emailService = {
 				deliveries = this.sendPlunk(c, context);
 			} else if (!await quotaService.hasResendBudget(c)) {
 				throw new BizError(t('resendQuotaExhausted'));
+			} else {
+				deliveries = this.sendResend(c, context);
 			}
-			deliveries = this.sendResend(c, context);
 		}
 
 		const emailResults = [];
